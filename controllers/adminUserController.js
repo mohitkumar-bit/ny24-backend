@@ -1,5 +1,6 @@
 import bcrypt from "bcryptjs";
 import User from "../models/authModal.js";
+import WorkerProfile from "../models/WorkerProfile.js";
 
 const listUsers = async (req, res) => {
   try {
@@ -30,7 +31,25 @@ const listUsers = async (req, res) => {
       User.countDocuments(query),
     ]);
 
-    res.status(200).json({ success: true, users, total, page: Number(page), limit: Number(limit) });
+    const userIds = users.map((u) => u._id);
+    const profiles = userIds.length
+      ? await WorkerProfile.find({ user: { $in: userIds } }).select("user")
+      : [];
+    const profileUserIds = new Set(profiles.map((p) => p.user.toString()));
+
+    const enriched = users.map((u) => {
+      const obj = u.toObject();
+      obj.hasWorkerProfile = profileUserIds.has(u._id.toString());
+      return obj;
+    });
+
+    res.status(200).json({
+      success: true,
+      users: enriched,
+      total,
+      page: Number(page),
+      limit: Number(limit),
+    });
   } catch {
     res.status(500).json({ message: "Server error" });
   }
@@ -38,9 +57,22 @@ const listUsers = async (req, res) => {
 
 const getUser = async (req, res) => {
   try {
-    const user = await User.findById(req.params.id).select("-password -refreshToken");
+    const user = await User.findById(req.params.id)
+      .select("-password -refreshToken")
+      .populate("subscription", "name planType price durationDays");
     if (!user) return res.status(404).json({ message: "User not found" });
-    res.status(200).json({ success: true, user });
+
+    const workerProfile = await WorkerProfile.findOne({ user: user._id })
+      .select(
+        "_id title description hourlyRate experience availability isVerified rating totalReviews age gender location skills images createdAt updatedAt"
+      )
+      .populate("skills", "name icon");
+
+    res.status(200).json({
+      success: true,
+      user,
+      workerProfile: workerProfile || null,
+    });
   } catch {
     res.status(500).json({ message: "Server error" });
   }

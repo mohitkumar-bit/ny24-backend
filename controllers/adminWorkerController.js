@@ -1,4 +1,5 @@
 import WorkerProfile from "../models/WorkerProfile.js";
+import User from "../models/authModal.js";
 
 const listWorkers = async (req, res) => {
   try {
@@ -104,6 +105,12 @@ const deleteWorker = async (req, res) => {
   try {
     const worker = await WorkerProfile.findByIdAndDelete(req.params.id);
     if (!worker) return res.status(404).json({ message: "Worker not found" });
+
+    // Keep User.isWorker in sync — otherwise admin shows "Worker" with no profile.
+    if (worker.user) {
+      await User.findByIdAndUpdate(worker.user, { isWorker: false });
+    }
+
     res.status(200).json({ success: true, message: "Worker deleted" });
   } catch {
     res.status(500).json({ message: "Server error" });
