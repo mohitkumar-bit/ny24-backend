@@ -7,6 +7,7 @@ import {
   getUser,
   createUser,
   updateUser,
+  setUserBlocked,
   deleteUser,
 } from "../controllers/adminUserController.js";
 import {
@@ -79,6 +80,7 @@ router.get("/users", listUsers);
 router.get("/users/:id", getUser);
 router.post("/users", createUser);
 router.put("/users/:id", updateUser);
+router.patch("/users/:id/block", setUserBlocked);
 router.delete("/users/:id", deleteUser);
 
 router.get("/jobs", listJobs);
