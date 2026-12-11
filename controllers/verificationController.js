@@ -6,7 +6,6 @@ import {
   hasActiveBusinessPlan,
 } from "../utils/verificationHelpers.js";
 import {
-  extractAadhaarFromDigilocker,
   getDigilockerStatus,
   isDigilockerAuthenticated,
   isDigilockerAwaitingConsent,
@@ -14,6 +13,7 @@ import {
   isValidMobileNumber,
   normalizeAadhaarNumber,
   normalizeMobileNumber,
+  resolveAadhaarFromDigilocker,
   startDigilockerSession,
 } from "../utils/aadhaarApi.js";
 
@@ -229,10 +229,23 @@ const completeDigilockerHandler = async (req, res) => {
       });
     }
 
-    const aadhaar = extractAadhaarFromDigilocker(apiResult);
+    // Status = AUTHENTICATED only means consent done; Aadhaar fields need digilockerDocument fetch.
+    const resolved = await resolveAadhaarFromDigilocker(verificationId, apiResult);
+    const aadhaar = resolved?.aadhaar;
     if (!aadhaar) {
+      console.error("DIGILOCKER AADHAAR MISSING", {
+        verificationId,
+        stage: apiResult?.data?.stage,
+        issuedFiles: apiResult?.data?.issued_files,
+        documentsFetched: apiResult?.data?.documents_fetched,
+        eaadhaar: apiResult?.data?.user?.eaadhaar,
+        source: resolved?.source,
+        providerMessage: resolved?.raw?.message || resolved?.error,
+      });
       return res.status(400).json({
-        message: "Aadhaar document was not shared successfully from DigiLocker",
+        message:
+          resolved?.error ||
+          "Aadhaar document was not shared successfully from DigiLocker",
         stage: "AUTHENTICATED",
       });
     }
