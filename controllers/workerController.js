@@ -6,12 +6,7 @@ import {
   distanceKm,
   hasValidCoordinates,
   resolveWorkerCoordinates,
-  collectLocalityTokens,
-  orderByProximity,
 } from "../utils/distance.js";
-
-/** Distance score falls to 0 at this range; farther workers are listed by distance only. */
-const WORKER_SCORE_RADIUS_KM = 30;
 
 const escapeRegex = (value = "") =>
   String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -142,9 +137,6 @@ const getWorkers = async (req, res) => {
       interestedInLongDistance,
       minAge,
       maxAge,
-      locality,
-      userCity,
-      userState,
     } = req.query;
     
     let query = {
@@ -209,8 +201,7 @@ const getWorkers = async (req, res) => {
       WorkerProfile.find(query)
         .populate({
           path: "user",
-          select: "name email phone profilePicture isVerified location subscription",
-          populate: { path: "subscription", select: "plan status" },
+          select: "name email phone profilePicture isVerified location",
         })
         .populate("skills", "name"),
     ]);
@@ -232,86 +223,33 @@ const getWorkers = async (req, res) => {
         : null;
     const hasBrowseCoords = Number.isFinite(browseLat) && Number.isFinite(browseLng);
 
-    const skillMatchScore = category ? 1 : 0.6;
-
+    // Worker profiles are never featured — only job posts can be. Sort by distance only.
     const ranked = workersRaw.map((wDoc) => {
       const w = wDoc.toObject ? wDoc.toObject() : wDoc;
-
       const coords = resolveWorkerCoordinates(w);
       const km =
         hasBrowseCoords && hasValidCoordinates(coords)
           ? distanceKm(browseLat, browseLng, coords[1], coords[0])
           : null;
-
-      const distanceScore =
-        km == null ? 0.05 : Math.max(0, 1 - km / WORKER_SCORE_RADIUS_KM);
-
-      const ratingScore = w.rating && w.rating > 0 ? w.rating / 5 : 0.5;
-      const reviewsScore =
-        w.totalReviews && w.totalReviews > 0
-          ? Math.min(1, Math.log10(w.totalReviews + 1) / 2)
-          : 0.1;
-
-      const completenessScore =
-        (w.title ? 0.25 : 0) +
-        (w.description ? 0.25 : 0) +
-        (Array.isArray(w.skills) && w.skills.length ? 0.25 : 0) +
-        (Array.isArray(w.images) && w.images.length ? 0.25 : 0);
-
-      const userSub = w.user?.subscription;
-      const isPremium =
-        userSub?.status === "active" && ["pro", "business"].includes(userSub?.plan);
-
-      // Premium boost is distance-weighted, so premium far away won't beat near free.
-      const premiumBoost = isPremium ? 80 * distanceScore : 0;
-
-      const score =
-        100 * skillMatchScore +
-        50 * distanceScore +
-        25 * ratingScore +
-        15 * reviewsScore +
-        10 * completenessScore +
-        premiumBoost;
-
       const distanceKmRounded = km == null ? null : Math.round(km * 10) / 10;
-      const isFeatured = isPremium && distanceKmRounded != null && distanceKmRounded <= 15;
 
       return {
         ...w,
         distanceKm: distanceKmRounded,
-        isFeatured,
-        rankingScore: score,
+        isFeatured: false,
       };
     });
 
-    const profileLoc = currentUser?.location || {};
-    const nearbyRanked = orderByProximity(ranked, {
-      scoreRadiusKm: WORKER_SCORE_RADIUS_KM,
-      localityTokens: collectLocalityTokens(
-        locality,
-        userCity,
-        userState,
-        profileLoc.city,
-        profileLoc.district,
-        profileLoc.state,
-        profileLoc.address
-      ),
+    ranked.sort((a, b) => {
+      const da = a.distanceKm ?? Number.POSITIVE_INFINITY;
+      const db = b.distanceKm ?? Number.POSITIVE_INFINITY;
+      if (da !== db) return da - db;
+      const nameA = String(a.user?.name || a.title || "");
+      const nameB = String(b.user?.name || b.title || "");
+      return nameA.localeCompare(nameB);
     });
 
-    const featured = nearbyRanked
-      .filter((w) => w.isFeatured)
-      .sort((a, b) => b.rankingScore - a.rankingScore)
-      .slice(0, 8);
-
-    const organic = nearbyRanked
-      .filter((w) => !w.isFeatured)
-      .sort((a, b) => b.rankingScore - a.rankingScore);
-
-    // Remove rankingScore before sending (optional, but keeps payload clean)
-    const cleanedFeatured = featured.map(({ rankingScore, ...rest }) => rest);
-    const cleanedOrganic = organic.map(({ rankingScore, ...rest }) => rest);
-
-    res.status(200).json([...cleanedFeatured, ...cleanedOrganic]);
+    res.status(200).json(ranked);
   } catch (error) {
     res.status(500).json({ message: "Server error" });
   }

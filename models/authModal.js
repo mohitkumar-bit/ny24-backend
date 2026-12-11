@@ -168,8 +168,10 @@ const userSchema = new mongoose.Schema(
       maskedAadhaar: String,
       aadhaarVerifiedAt: Date,
       aadhaarOtpSession: {
+        /** DigiLocker verification_id (legacy OTP used referenceId too). */
         referenceId: String,
         requestId: String,
+        authorizeUrl: String,
         maskedAadhaar: String,
         sentAt: Date,
         expiresAt: Date,

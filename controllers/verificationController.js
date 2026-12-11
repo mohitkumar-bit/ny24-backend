@@ -6,14 +6,18 @@ import {
   hasActiveBusinessPlan,
 } from "../utils/verificationHelpers.js";
 import {
-  isAadhaarVerifySuccess,
+  extractAadhaarFromDigilocker,
+  getDigilockerStatus,
+  isDigilockerAuthenticated,
+  isDigilockerAwaitingConsent,
   isValidAadhaarNumber,
+  isValidMobileNumber,
   normalizeAadhaarNumber,
-  sendAadhaarOtp,
-  verifyAadhaarOtp,
+  normalizeMobileNumber,
+  startDigilockerSession,
 } from "../utils/aadhaarApi.js";
 
-const OTP_SESSION_MS = 10 * 60 * 1000;
+const DIGILOCKER_SESSION_MS = 20 * 60 * 1000;
 
 const getStatus = async (req, res) => {
   try {
@@ -41,7 +45,7 @@ const getEligibility = async (req, res) => {
     else if (user.verification?.status === "pending")
       message = "Your Aadhaar is verified. Admin approval may take up to 24 hours.";
     else if (!eligible) message = "Upgrade to the Business plan to get verified.";
-    else message = "Verify your Aadhaar with OTP to submit for admin approval.";
+    else message = "Verify your Aadhaar with DigiLocker to submit for admin approval.";
 
     res.status(200).json({
       success: true,
@@ -54,44 +58,79 @@ const getEligibility = async (req, res) => {
   }
 };
 
-const sendAadhaarOtpHandler = async (req, res) => {
+const mapProviderError = (apiResult) => {
+  const code = Number(apiResult?.status);
+  const message = String(apiResult?.message || "");
+  if (code === 105) return "Aadhaar provider auth key is missing";
+  if (code === 301) return "Aadhaar verification wallet has insufficient balance";
+  if (code === 304) return "Invalid Aadhaar provider credentials or IP restricted";
+  if (code === 404) return "DigiLocker session not found. Please start again";
+  if (code === 409) return "Complete DigiLocker consent first";
+  if (code === 500) return "Aadhaar provider internal error. Try again";
+  return message || "Aadhaar verification failed";
+};
+
+/** Start DigiLocker consent — returns authorize_url for the client to open. */
+const startDigilockerHandler = async (req, res) => {
   try {
     const user = await assertBusinessPlan(req.user.id);
 
     if (user.isVerified) {
       return res.status(400).json({ message: "Account is already verified" });
     }
-
     if (user.verification?.status === "pending") {
       return res.status(400).json({ message: "Verification is already pending review" });
     }
 
     const aadhaarNumber = normalizeAadhaarNumber(req.body?.aadhaar_number);
-    if (!isValidAadhaarNumber(aadhaarNumber)) {
+    if (aadhaarNumber && !isValidAadhaarNumber(aadhaarNumber)) {
       return res.status(400).json({ message: "Enter a valid 12-digit Aadhaar number" });
     }
 
-    const apiResult = await sendAadhaarOtp(aadhaarNumber);
-    if (apiResult?.status !== 200) {
+    const mobileFromBody = normalizeMobileNumber(req.body?.mobile_number);
+    const mobile =
+      mobileFromBody ||
+      (isValidMobileNumber(user.phone) ? normalizeMobileNumber(user.phone) : "");
+
+    if (mobileFromBody && !isValidMobileNumber(mobileFromBody)) {
+      return res.status(400).json({ message: "Enter a valid 10-digit mobile number" });
+    }
+
+    const redirectUrl =
+      typeof req.body?.redirect_url === "string" && req.body.redirect_url.startsWith("https://")
+        ? req.body.redirect_url
+        : undefined;
+
+    const apiResult = await startDigilockerSession({
+      aadhaarNumber: aadhaarNumber || undefined,
+      mobileNumber: mobile || undefined,
+      redirectUrl,
+      purpose: "verification",
+      reqDoctype: ["AADHAAR"],
+    });
+
+    if (Number(apiResult?.status) !== 200) {
       return res.status(400).json({
-        message: apiResult?.message || "Could not send OTP to Aadhaar-linked mobile",
+        message: mapProviderError(apiResult),
+        providerStatus: apiResult?.status,
       });
     }
 
-    const referenceId = apiResult?.data?.reference_id;
-    const requestId = apiResult?.request_id;
-    const maskedAadhaar = apiResult?.data?.masked_aadhaar;
+    const verificationId =
+      apiResult?.data?.verification_id || apiResult?.request_id || null;
+    const authorizeUrl = apiResult?.data?.authorize_url || null;
 
-    if (!referenceId) {
-      return res.status(502).json({ message: "Invalid response from Aadhaar provider" });
+    if (!verificationId || !authorizeUrl) {
+      return res.status(502).json({ message: "Invalid response from DigiLocker provider" });
     }
 
-    const expiresAt = new Date(Date.now() + OTP_SESSION_MS);
+    const expiresAt = new Date(Date.now() + DIGILOCKER_SESSION_MS);
     if (!user.verification) user.verification = {};
     user.verification.aadhaarOtpSession = {
-      referenceId,
-      requestId: requestId || null,
-      maskedAadhaar: maskedAadhaar || null,
+      referenceId: verificationId,
+      requestId: verificationId,
+      authorizeUrl,
+      maskedAadhaar: null,
       expiresAt,
       sentAt: new Date(),
     };
@@ -99,9 +138,11 @@ const sendAadhaarOtpHandler = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      message: "OTP sent to your Aadhaar-linked mobile number",
-      maskedAadhaar: maskedAadhaar || null,
+      message: "DigiLocker session started. Complete consent in the opened window.",
+      verificationId,
+      authorizeUrl,
       expiresAt,
+      userFlow: apiResult?.data?.user_flow || null,
     });
   } catch (error) {
     if (error.message === "NOT_BUSINESS_PLAN") {
@@ -114,55 +155,85 @@ const sendAadhaarOtpHandler = async (req, res) => {
         message: "Aadhaar verification is not configured on the server",
       });
     }
-    console.error("SEND AADHAAR OTP ERROR", error);
+    console.error("START DIGILOCKER ERROR", error);
     res.status(500).json({ message: error.message || "Server error" });
   }
 };
 
-const verifyAadhaarAndSubmit = async (req, res) => {
+/**
+ * Check DigiLocker status and, when authenticated, submit for admin approval.
+ * Clients should poll this after opening authorize_url.
+ */
+const completeDigilockerHandler = async (req, res) => {
   try {
     const user = await assertBusinessPlan(req.user.id);
 
     if (user.isVerified) {
       return res.status(400).json({ message: "Account is already verified" });
     }
-
     if (user.verification?.status === "pending") {
-      return res.status(400).json({ message: "Verification is already pending review" });
+      return res.status(200).json({
+        success: true,
+        stage: "PENDING_ADMIN",
+        message: "Aadhaar verified. Waiting for admin approval.",
+        verification: formatVerificationForClient(user),
+      });
     }
 
     const session = user.verification?.aadhaarOtpSession;
-    if (!session?.referenceId) {
-      return res.status(400).json({ message: "Send OTP to your Aadhaar number first" });
-    }
+    const verificationId =
+      String(req.body?.verification_id || req.query?.verification_id || "").trim() ||
+      session?.referenceId;
 
-    if (session.expiresAt && new Date(session.expiresAt).getTime() < Date.now()) {
-      return res.status(400).json({ message: "OTP expired. Please send a new OTP" });
-    }
-
-    const aadhaarNumber = normalizeAadhaarNumber(req.body?.aadhaar_number);
-    const otp = String(req.body?.otp || "").trim();
-
-    if (!isValidAadhaarNumber(aadhaarNumber)) {
-      return res.status(400).json({ message: "Enter a valid 12-digit Aadhaar number" });
-    }
-    if (!/^\d{6}$/.test(otp)) {
-      return res.status(400).json({ message: "Enter the 6-digit OTP" });
-    }
-
-    const apiResult = await verifyAadhaarOtp({
-      aadhaarNumber,
-      otp,
-      referenceId: session.referenceId,
-      requestId: session.requestId,
-    });
-
-    if (!isAadhaarVerifySuccess(apiResult)) {
+    if (!verificationId) {
       return res.status(400).json({
-        message:
-          apiResult?.message === "verification_failed"
-            ? "Invalid OTP. Please check and try again"
-            : apiResult?.message || "Aadhaar verification failed",
+        message: "Start DigiLocker verification first",
+      });
+    }
+
+    if (
+      session?.expiresAt &&
+      new Date(session.expiresAt).getTime() < Date.now() &&
+      session.referenceId === verificationId
+    ) {
+      return res.status(400).json({
+        message: "DigiLocker session expired. Please start again",
+        stage: "EXPIRED",
+      });
+    }
+
+    const apiResult = await getDigilockerStatus(verificationId);
+
+    if (isDigilockerAwaitingConsent(apiResult)) {
+      return res.status(200).json({
+        success: true,
+        stage: "AWAITING_CONSENT",
+        message: "Waiting for DigiLocker consent. Finish verification in the DigiLocker window.",
+        verificationId,
+        authorizeUrl: session?.authorizeUrl || null,
+      });
+    }
+
+    if (Number(apiResult?.status) !== 200 && !isDigilockerAuthenticated(apiResult)) {
+      return res.status(400).json({
+        message: mapProviderError(apiResult),
+        stage: apiResult?.data?.stage || "FAILED",
+        providerStatus: apiResult?.status,
+      });
+    }
+
+    if (!isDigilockerAuthenticated(apiResult)) {
+      return res.status(400).json({
+        message: "DigiLocker verification is not complete yet",
+        stage: apiResult?.data?.stage || "UNKNOWN",
+      });
+    }
+
+    const aadhaar = extractAadhaarFromDigilocker(apiResult);
+    if (!aadhaar) {
+      return res.status(400).json({
+        message: "Aadhaar document was not shared successfully from DigiLocker",
+        stage: "AUTHENTICATED",
       });
     }
 
@@ -171,7 +242,7 @@ const verifyAadhaarAndSubmit = async (req, res) => {
       submittedAt: new Date(),
       reviewedAt: null,
       rejectionReason: null,
-      maskedAadhaar: session.maskedAadhaar || apiResult?.data?.masked_aadhaar || null,
+      maskedAadhaar: aadhaar.maskedAadhaar,
       aadhaarVerifiedAt: new Date(),
       aadhaarOtpSession: null,
       selfieUrl: null,
@@ -183,8 +254,13 @@ const verifyAadhaarAndSubmit = async (req, res) => {
 
     res.status(200).json({
       success: true,
-      message: "Aadhaar verified. Your request is sent for admin approval (up to 24 hours).",
+      stage: "PENDING_ADMIN",
+      message: "Aadhaar verified via DigiLocker. Your request is sent for admin approval (up to 24 hours).",
       verification: formatVerificationForClient(user),
+      aadhaar: {
+        maskedAadhaar: aadhaar.maskedAadhaar,
+        name: aadhaar.name,
+      },
     });
   } catch (error) {
     if (error.message === "NOT_BUSINESS_PLAN") {
@@ -197,10 +273,16 @@ const verifyAadhaarAndSubmit = async (req, res) => {
         message: "Aadhaar verification is not configured on the server",
       });
     }
-    console.error("VERIFY AADHAAR ERROR", error);
+    console.error("COMPLETE DIGILOCKER ERROR", error);
     res.status(500).json({ message: error.message || "Server error" });
   }
 };
+
+/** @deprecated Kept as alias — OTP flow replaced by DigiLocker. */
+const sendAadhaarOtpHandler = startDigilockerHandler;
+
+/** @deprecated Kept as alias — clients should call /aadhaar/complete. */
+const verifyAadhaarAndSubmit = completeDigilockerHandler;
 
 export const approveUserVerification = async (userId) => {
   const user = await User.findById(userId);
@@ -238,6 +320,8 @@ export const rejectUserVerification = async (userId, reason) => {
 export {
   getStatus,
   getEligibility,
+  startDigilockerHandler,
+  completeDigilockerHandler,
   sendAadhaarOtpHandler,
   verifyAadhaarAndSubmit,
 };
