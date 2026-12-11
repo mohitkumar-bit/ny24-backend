@@ -154,6 +154,28 @@ const userSchema = new mongoose.Schema(
       default: false,
     },
 
+    /** DigiLocker / Aadhaar KYC snapshot (saved on verification submit). */
+    aadhaar: {
+      maskedNumber: String,
+      name: String,
+      dob: String,
+      gender: String,
+      careOf: String,
+      photoLink: String,
+      digilockerVerificationId: String,
+      verifiedAt: Date,
+      address: {
+        house: String,
+        street: String,
+        vtc: String,
+        dist: String,
+        state: String,
+        pincode: String,
+        country: String,
+        full: String,
+      },
+    },
+
     verification: {
       status: {
         type: String,
@@ -167,6 +189,26 @@ const userSchema = new mongoose.Schema(
       panUrl: String,
       maskedAadhaar: String,
       aadhaarVerifiedAt: Date,
+      /** Full DigiLocker Aadhaar payload shown to admin. */
+      aadhaarDetails: {
+        maskedNumber: String,
+        name: String,
+        dob: String,
+        gender: String,
+        careOf: String,
+        photoLink: String,
+        digilockerVerificationId: String,
+        address: {
+          house: String,
+          street: String,
+          vtc: String,
+          dist: String,
+          state: String,
+          pincode: String,
+          country: String,
+          full: String,
+        },
+      },
       aadhaarOtpSession: {
         /** DigiLocker verification_id (legacy OTP used referenceId too). */
         referenceId: String,

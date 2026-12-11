@@ -250,15 +250,58 @@ const completeDigilockerHandler = async (req, res) => {
       });
     }
 
+    const addr = aadhaar.address && typeof aadhaar.address === "object" ? aadhaar.address : {};
+    const addressFull = [addr.house, addr.street, addr.vtc, addr.dist, addr.state, addr.pincode, addr.country]
+      .map((p) => String(p || "").trim())
+      .filter(Boolean)
+      .join(", ");
+
+    const aadhaarDetails = {
+      maskedNumber: aadhaar.maskedAadhaar || aadhaar.uidMasked || null,
+      name: aadhaar.name || null,
+      dob: aadhaar.dob || null,
+      gender: aadhaar.gender || null,
+      careOf: aadhaar.careOf || null,
+      photoLink: aadhaar.photoLink || null,
+      digilockerVerificationId: verificationId,
+      address: {
+        house: addr.house || null,
+        street: addr.street || null,
+        vtc: addr.vtc || null,
+        dist: addr.dist || null,
+        state: addr.state || null,
+        pincode: addr.pincode || null,
+        country: addr.country || null,
+        full: addressFull || null,
+      },
+    };
+
+    // Persist DigiLocker Aadhaar on the user document (top-level + verification request).
+    user.aadhaar = {
+      ...aadhaarDetails,
+      verifiedAt: new Date(),
+    };
+
+    // Keep profile location in sync when DigiLocker address is present.
+    if (!user.location) user.location = { type: "Point", coordinates: [0, 0] };
+    if (addr.state) user.location.state = String(addr.state);
+    if (addr.pincode) user.location.pincode = String(addr.pincode);
+    if (addr.vtc || addr.dist) {
+      user.location.city = String(addr.vtc || addr.dist);
+      user.location.district = String(addr.dist || addr.vtc || "");
+    }
+    if (addressFull) user.location.address = addressFull;
+
     user.verification = {
       status: "pending",
       submittedAt: new Date(),
       reviewedAt: null,
       rejectionReason: null,
-      maskedAadhaar: aadhaar.maskedAadhaar,
+      maskedAadhaar: aadhaarDetails.maskedNumber,
       aadhaarVerifiedAt: new Date(),
+      aadhaarDetails,
       aadhaarOtpSession: null,
-      selfieUrl: null,
+      selfieUrl: aadhaar.photoLink || null,
       aadhaarUrl: null,
       panUrl: null,
     };
@@ -271,8 +314,10 @@ const completeDigilockerHandler = async (req, res) => {
       message: "Aadhaar verified via DigiLocker. Your request is sent for admin approval (up to 24 hours).",
       verification: formatVerificationForClient(user),
       aadhaar: {
-        maskedAadhaar: aadhaar.maskedAadhaar,
-        name: aadhaar.name,
+        maskedAadhaar: aadhaarDetails.maskedNumber,
+        name: aadhaarDetails.name,
+        dob: aadhaarDetails.dob,
+        gender: aadhaarDetails.gender,
       },
     });
   } catch (error) {
