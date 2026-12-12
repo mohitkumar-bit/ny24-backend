@@ -1,5 +1,5 @@
 export const BANNER_VALIDITY_DAYS = 30;
-export const BANNER_AD_PRICE_INR = 999;
+export const BANNER_AD_PRICE_INR = 1499;
 
 export function getBannerExpiresAt(publishedAt = new Date()) {
   const expiresAt = new Date(publishedAt);

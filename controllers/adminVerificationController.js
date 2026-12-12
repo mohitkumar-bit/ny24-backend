@@ -55,7 +55,7 @@ const approveVerification = async (req, res) => {
 
     if (!canAdminApprove(user.verification.submittedAt)) {
       return res.status(400).json({
-        message: "Must wait 24 hours after submission before approval",
+        message: "Verification submission time is missing",
       });
     }
 

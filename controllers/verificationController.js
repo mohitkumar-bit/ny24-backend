@@ -39,11 +39,11 @@ const getEligibility = async (req, res) => {
     if (!user) return res.status(404).json({ message: "User not found" });
 
     const eligible = hasActiveBusinessPlan(user);
-    let message = "Verification is available for Business plan (₹999) subscribers only.";
+    let message = "Verification is available for Business plan (₹1199) subscribers only.";
 
     if (user.isVerified) message = "Your account is already verified.";
     else if (user.verification?.status === "pending")
-      message = "Your Aadhaar is verified. Admin approval may take up to 24 hours.";
+      message = "Your Aadhaar is verified. Waiting for admin approval.";
     else if (!eligible) message = "Upgrade to the Business plan to get verified.";
     else message = "Verify your Aadhaar with DigiLocker to submit for admin approval.";
 
@@ -311,7 +311,7 @@ const completeDigilockerHandler = async (req, res) => {
     res.status(200).json({
       success: true,
       stage: "PENDING_ADMIN",
-      message: "Aadhaar verified via DigiLocker. Your request is sent for admin approval (up to 24 hours).",
+      message: "Aadhaar verified via DigiLocker. Your request is sent for admin approval.",
       verification: formatVerificationForClient(user),
       aadhaar: {
         maskedAadhaar: aadhaarDetails.maskedNumber,

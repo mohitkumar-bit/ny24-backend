@@ -1,7 +1,5 @@
 import User from "../models/authModal.js";
 
-const TWENTY_FOUR_HOURS_MS = 24 * 60 * 60 * 1000;
-
 export const hasActiveBusinessPlan = (user) => {
   const sub = user?.subscription;
   return sub?.plan === "business" && sub?.status === "active";
@@ -10,12 +8,6 @@ export const hasActiveBusinessPlan = (user) => {
 export const formatVerificationForClient = (user) => {
   const v = user.verification || {};
   const submittedAt = v.submittedAt ? new Date(v.submittedAt) : null;
-  const canReviewAt = submittedAt
-    ? new Date(submittedAt.getTime() + TWENTY_FOUR_HOURS_MS)
-    : null;
-  const msUntilReview = canReviewAt
-    ? Math.max(0, canReviewAt.getTime() - Date.now())
-    : 0;
 
   return {
     isVerified: !!user.isVerified,
@@ -23,8 +15,8 @@ export const formatVerificationForClient = (user) => {
     submittedAt: v.submittedAt,
     reviewedAt: v.reviewedAt,
     rejectionReason: v.rejectionReason,
-    canReviewAt,
-    hoursUntilReview: Math.ceil(msUntilReview / (60 * 60 * 1000)),
+    canReviewAt: submittedAt,
+    hoursUntilReview: 0,
     canSubmit: hasActiveBusinessPlan(user) && !user.isVerified && v.status !== "pending",
     eligible: hasActiveBusinessPlan(user),
   };
@@ -37,7 +29,5 @@ export const assertBusinessPlan = async (userId) => {
   return user;
 };
 
-export const canAdminApprove = (submittedAt) => {
-  if (!submittedAt) return false;
-  return Date.now() - new Date(submittedAt).getTime() >= TWENTY_FOUR_HOURS_MS;
-};
+/** Admins can approve as soon as a verification is submitted. */
+export const canAdminApprove = (submittedAt) => Boolean(submittedAt);

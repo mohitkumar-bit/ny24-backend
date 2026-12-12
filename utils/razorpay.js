@@ -3,13 +3,13 @@ import Razorpay from "razorpay";
 
 export const PLAN_PRICING = {
   pro: {
-    amountInr: 199,
+    amountInr: 249,
     months: 1,
     billingCycle: "monthly",
     label: "Pro",
   },
   business: {
-    amountInr: 999,
+    amountInr: 1199,
     months: 6,
     billingCycle: "yearly",
     label: "Business",
@@ -26,11 +26,11 @@ export const CREDIT_PRICING = {
     label: "Extra Boost",
   },
   credit_video_post: {
-    amountInr: 1999,
+    amountInr: 3499,
     label: "Video Promotion",
   },
   credit_banner_ad: {
-    amountInr: 999,
+    amountInr: 1499,
     label: "Banner Promotion",
   },
 };

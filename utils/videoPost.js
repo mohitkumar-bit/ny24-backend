@@ -1,5 +1,5 @@
 export const VIDEO_VALIDITY_DAYS = 30;
-export const VIDEO_POST_PRICE_INR = 1999;
+export const VIDEO_POST_PRICE_INR = 3499;
 
 export function getVideoExpiresAt(publishedAt = new Date()) {
   const expiresAt = new Date(publishedAt);
