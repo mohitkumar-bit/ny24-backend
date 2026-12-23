@@ -197,13 +197,15 @@ const getWorkers = async (req, res) => {
     }
     
     const [currentUser, workersRaw] = await Promise.all([
-      User.findById(userId).select("location"),
+      User.findById(userId).select("location").lean(),
       WorkerProfile.find(query)
+        .select("-__v")
         .populate({
           path: "user",
           select: "name email phone profilePicture isVerified location",
         })
-        .populate("skills", "name"),
+        .populate("skills", "name")
+        .lean(),
     ]);
 
     const userCoords = currentUser?.location?.coordinates;
@@ -224,8 +226,7 @@ const getWorkers = async (req, res) => {
     const hasBrowseCoords = Number.isFinite(browseLat) && Number.isFinite(browseLng);
 
     // Worker profiles are never featured — only job posts can be. Sort by distance only.
-    const ranked = workersRaw.map((wDoc) => {
-      const w = wDoc.toObject ? wDoc.toObject() : wDoc;
+    const ranked = workersRaw.map((w) => {
       const coords = resolveWorkerCoordinates(w);
       const km =
         hasBrowseCoords && hasValidCoordinates(coords)
@@ -249,7 +250,8 @@ const getWorkers = async (req, res) => {
       return nameA.localeCompare(nameB);
     });
 
-    res.status(200).json(ranked);
+    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
+    res.status(200).json(ranked.slice(0, limit));
   } catch (error) {
     res.status(500).json({ message: "Server error" });
   }

@@ -187,6 +187,16 @@ export function sanitizeJobFields(body) {
     };
   }
 
+  const categories = Array.isArray(body?.categories)
+    ? body.categories.filter(Boolean)
+    : [];
+  if (categories.length === 0) {
+    return { error: "Select at least one category" };
+  }
+  if (categories.length > 2) {
+    return { error: "Select at most 2 categories" };
+  }
+
   const images = Array.isArray(body?.images)
     ? body.images.filter((url) => typeof url === "string" && url.trim())
     : [];
@@ -195,7 +205,7 @@ export function sanitizeJobFields(body) {
     payload: {
       title,
       description,
-      categories: body?.categories,
+      categories,
       price: body?.price,
       location: body?.location,
       images,

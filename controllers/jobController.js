@@ -628,6 +628,9 @@ const updateJob = async (req, res) => {
   try {
     const { id } = req.params;
     const { title, description, categories, price, location, requirements } = req.body;
+    if (Array.isArray(categories) && categories.length > 2) {
+      return res.status(400).json({ message: "Select at most 2 categories" });
+    }
     const userId = req.user.id;
 
     const job = await JobPost.findById(id);
