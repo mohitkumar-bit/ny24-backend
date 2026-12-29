@@ -15,6 +15,13 @@ const conversationSchema = new mongoose.Schema(
     lastMessageAt: {
       type: Date,
     },
+    // Receiver id -> time of the last unread-message reminder.
+    unreadReminders: {
+      type: Map,
+      of: Date,
+      default: undefined,
+      select: false,
+    },
   },
   { timestamps: true }
 );

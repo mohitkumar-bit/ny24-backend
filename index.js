@@ -14,8 +14,10 @@ import verificationRoutes from "./routes/verificationRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import callRequestRoutes from "./routes/callRequestRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
+import locationRoutes from "./routes/locationRoutes.js";
 import connectDB from "./utils/db.js";
 import { warmUpModeration } from "./utils/contentModeration.js";
+import { startUnreadChatReminders } from "./utils/unreadChatReminders.js";
 // import { seedCategories } from "./controllers/categoryController.js";
 // import { seedAdmin } from "./utils/seedAdmin.js";
 
@@ -57,6 +59,7 @@ app.use("/api/verification", verificationRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/call-request", callRequestRoutes);
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/location", locationRoutes);
 
 const PORT = process.env.PORT || 4000;
 
@@ -64,4 +67,5 @@ app.listen(PORT, async () => {
     await connectDB();
     console.log(`Server is running on port ${PORT}`);
     warmUpModeration();
+    startUnreadChatReminders();
 });

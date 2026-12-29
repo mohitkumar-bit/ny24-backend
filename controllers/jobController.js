@@ -38,6 +38,7 @@ import {
   consumePostQuota,
 } from "../utils/postQuota.js";
 import { createRazorpayOrder } from "../utils/razorpay.js";
+import { buildPage, getPageParams } from "../utils/pagination.js";
 
 /** Distance score falls to 0 at this range; farther posts are listed by distance only. */
 const JOB_SCORE_RADIUS_KM = 40;
@@ -363,7 +364,8 @@ const getJobs = async (req, res) => {
     const { category, city, search, verifiedOnly, locality, userCity, userState } = req.query;
     const userId = req.user.id;
 
-    const currentUser = await User.findById(userId).select("location");
+    const pageParams = getPageParams(req.query);
+    const currentUser = await User.findById(userId).select("location").lean();
     const userCoords = currentUser?.location?.coordinates;
     const hasUserCoords = hasValidCoordinates(userCoords);
 
@@ -387,8 +389,15 @@ const getJobs = async (req, res) => {
     if (category) query.categories = { $in: [category] };
     if (search) {
       const searchRegex = new RegExp(escapeRegex(String(search).trim()), "i");
-      const matchingCategories = await Category.find({ name: searchRegex }).select("_id");
+      const [matchingCategories, authorIds] = await Promise.all([
+        Category.find({ name: searchRegex }).select("_id"),
+        JobPost.distinct("author", livePostFilter()),
+      ]);
       const categoryIds = matchingCategories.map((c) => c._id);
+      const matchingAuthorIds = await User.distinct("_id", {
+        _id: { $in: authorIds },
+        name: searchRegex,
+      });
 
       query.$or = [
         { title: searchRegex },
@@ -401,21 +410,26 @@ const getJobs = async (req, res) => {
       if (categoryIds.length > 0) {
         query.$or.push({ categories: { $in: categoryIds } });
       }
+      if (matchingAuthorIds.length > 0) {
+        query.$or.push({ author: { $in: matchingAuthorIds } });
+      }
     }
 
+    // Rank on a light projection and load full posts only for the requested page.
     const jobs = await JobPost.find({ $and: [query, livePostFilter()] })
+      .select(
+        "author location createdAt publishedAt isFeatured featuredAt isVideoPost videoUrl videoExpiresAt isBannerAd bannerUrl bannerExpiresAt"
+      )
       .populate({
         path: "author",
-        select: "name phone profilePicture isVerified location subscription",
+        select: "isVerified location subscription",
         populate: { path: "subscription", select: "plan status" },
       })
-      .populate("categories", "name icon")
-      ;
+      .lean();
 
     const skillMatchScore = category ? 1 : 0.6;
 
-    const ranked = jobs.map((jobDoc) => {
-      const job = jobDoc.toObject ? jobDoc.toObject() : jobDoc;
+    const ranked = jobs.map((job) => {
       const authorCoords = job.author?.location?.coordinates;
       const isVerifiedAuthor = !!job.author?.isVerified;
 
@@ -516,10 +530,35 @@ const getJobs = async (req, res) => {
     const targetedPromos = filterPromosForViewer(promos, viewer);
 
     const feed = buildInterleavedFeed([...regularPosts, ...targetedPromos]);
-    const cleanedFeed = feed.map(({ rankingScore, ...rest }) => rest);
+    const pageFeed = pageParams
+      ? feed.slice(pageParams.skip, pageParams.skip + pageParams.limit)
+      : feed;
 
-    res.status(200).json(cleanedFeed);
+    const postIds = [...new Set(pageFeed.map((job) => String(job._id)))];
+    const fullPosts = postIds.length
+      ? await JobPost.find({ _id: { $in: postIds } })
+          .populate({
+            path: "author",
+            select: "name phone profilePicture isVerified location subscription",
+            populate: { path: "subscription", select: "plan status" },
+          })
+          .populate("categories", "name icon")
+          .lean()
+      : [];
+    const postById = new Map(fullPosts.map((post) => [String(post._id), post]));
+
+    const cleanedFeed = pageFeed
+      .filter((job) => postById.has(String(job._id)))
+      .map(({ rankingScore, author, location, ...rest }) => ({
+        ...postById.get(String(rest._id)),
+        ...rest,
+      }));
+
+    res
+      .status(200)
+      .json(pageParams ? buildPage(cleanedFeed, feed.length, pageParams) : cleanedFeed);
   } catch (error) {
+    console.error("GET JOBS ERROR 👉", error);
     res.status(500).json({ message: "Server error" });
   }
 };

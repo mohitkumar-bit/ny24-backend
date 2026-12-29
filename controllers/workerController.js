@@ -7,6 +7,7 @@ import {
   hasValidCoordinates,
   resolveWorkerCoordinates,
 } from "../utils/distance.js";
+import { buildPage, getPageParams } from "../utils/pagination.js";
 
 const escapeRegex = (value = "") =>
   String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -152,7 +153,10 @@ const getWorkers = async (req, res) => {
 
     if (search && String(search).trim()) {
       const searchRegex = new RegExp(escapeRegex(String(search).trim()), "i");
-      const matchingCategories = await Category.find({ name: searchRegex }).select("_id");
+      const [matchingCategories, matchingUsers] = await Promise.all([
+        Category.find({ name: searchRegex }).select("_id"),
+        User.find({ name: searchRegex, isWorker: true }).select("_id").lean(),
+      ]);
       const categoryIds = matchingCategories.map((c) => c._id);
 
       const searchOr = [
@@ -163,10 +167,14 @@ const getWorkers = async (req, res) => {
         { "location.country": searchRegex },
         { "location.district": searchRegex },
         { "location.address": searchRegex },
+        { "location.pincode": searchRegex },
       ];
 
       if (categoryIds.length > 0) {
         searchOr.push({ skills: { $in: categoryIds } });
+      }
+      if (matchingUsers.length > 0) {
+        searchOr.push({ user: { $in: matchingUsers.map((u) => u._id) } });
       }
 
       query.$and = [...(query.$and || []), { $or: searchOr }];
@@ -196,15 +204,12 @@ const getWorkers = async (req, res) => {
       if (maxAge) query.age.$lte = Math.max(AGE_MIN, Number(maxAge));
     }
     
+    // Rank on a light projection and load full profiles only for the returned slice.
     const [currentUser, workersRaw] = await Promise.all([
       User.findById(userId).select("location").lean(),
       WorkerProfile.find(query)
-        .select("-__v")
-        .populate({
-          path: "user",
-          select: "name email phone profilePicture isVerified location",
-        })
-        .populate("skills", "name")
+        .select("user title location.coordinates")
+        .populate({ path: "user", select: "name location.coordinates" })
         .lean(),
     ]);
 
@@ -226,33 +231,58 @@ const getWorkers = async (req, res) => {
     const hasBrowseCoords = Number.isFinite(browseLat) && Number.isFinite(browseLng);
 
     // Worker profiles are never featured — only job posts can be. Sort by distance only.
-    const ranked = workersRaw.map((w) => {
-      const coords = resolveWorkerCoordinates(w);
-      const km =
-        hasBrowseCoords && hasValidCoordinates(coords)
-          ? distanceKm(browseLat, browseLng, coords[1], coords[0])
-          : null;
-      const distanceKmRounded = km == null ? null : Math.round(km * 10) / 10;
+    const ranked = workersRaw
+      .filter((w) => w.user?._id)
+      .map((w) => {
+        const coords = resolveWorkerCoordinates(w);
+        const km =
+          hasBrowseCoords && hasValidCoordinates(coords)
+            ? distanceKm(browseLat, browseLng, coords[1], coords[0])
+            : null;
 
-      return {
-        ...w,
-        distanceKm: distanceKmRounded,
-        isFeatured: false,
-      };
-    });
+        return {
+          id: w._id,
+          name: String(w.user.name || w.title || ""),
+          distanceKm: km == null ? null : Math.round(km * 10) / 10,
+        };
+      });
 
     ranked.sort((a, b) => {
       const da = a.distanceKm ?? Number.POSITIVE_INFINITY;
       const db = b.distanceKm ?? Number.POSITIVE_INFINITY;
       if (da !== db) return da - db;
-      const nameA = String(a.user?.name || a.title || "");
-      const nameB = String(b.user?.name || b.title || "");
-      return nameA.localeCompare(nameB);
+      return a.name.localeCompare(b.name) || String(a.id).localeCompare(String(b.id));
     });
 
-    const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
-    res.status(200).json(ranked.slice(0, limit));
+    const pageParams = getPageParams(req.query);
+    const legacyLimit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
+    const slice = pageParams
+      ? ranked.slice(pageParams.skip, pageParams.skip + pageParams.limit)
+      : ranked.slice(0, legacyLimit);
+
+    const profiles = slice.length
+      ? await WorkerProfile.find({ _id: { $in: slice.map((w) => w.id) } })
+          .select("-__v")
+          .populate({
+            path: "user",
+            select: "name email phone profilePicture isVerified location",
+          })
+          .populate("skills", "name")
+          .lean()
+      : [];
+    const profileById = new Map(profiles.map((p) => [String(p._id), p]));
+
+    const workers = slice
+      .filter((w) => profileById.has(String(w.id)))
+      .map((w) => ({
+        ...profileById.get(String(w.id)),
+        distanceKm: w.distanceKm,
+        isFeatured: false,
+      }));
+
+    res.status(200).json(pageParams ? buildPage(workers, ranked.length, pageParams) : workers);
   } catch (error) {
+    console.error("GET WORKERS ERROR 👉", error);
     res.status(500).json({ message: "Server error" });
   }
 };

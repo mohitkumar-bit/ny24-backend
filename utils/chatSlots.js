@@ -1,11 +1,12 @@
 import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
 import User from "../models/authModal.js";
+import Notification from "../models/Notification.js";
 
-export const SLOT_DURATION_MS = 24 * 60 * 60 * 1000;
+export const SLOT_DURATION_MS = 7 * 24 * 60 * 60 * 1000;
 export const FREE_SLOT_LIMIT = 3;
 
-const PLAN_LIMITS = { free: 3, pro: 50, business: Infinity };
+const PLAN_LIMITS = { free: FREE_SLOT_LIMIT, pro: 50, business: Infinity };
 
 export function isSubscribed(user) {
   return user?.subscription?.status === "active";
@@ -87,6 +88,19 @@ export async function cleanupExpiredSlots(user) {
   for (const slot of user.chatSlots || []) {
     const convId = slot.conversationId.toString();
     if (pinnedIds.has(convId)) continue;
+
+    // Extend slots created under the earlier 24-hour rule to the full week.
+    if (slot.expiresAt && slot.openedAt) {
+      const weeklyExpiry = new Date(new Date(slot.openedAt).getTime() + SLOT_DURATION_MS);
+      if (new Date(slot.expiresAt) < weeklyExpiry) {
+        slot.expiresAt = weeklyExpiry;
+        await User.updateOne(
+          { _id: user._id, "chatSlots.conversationId": slot.conversationId },
+          { $set: { "chatSlots.$.expiresAt": weeklyExpiry } }
+        );
+      }
+    }
+
     if (slot.expiresAt && new Date(slot.expiresAt) <= now) {
       expiredConvIds.push(slot.conversationId);
     }
@@ -94,8 +108,17 @@ export async function cleanupExpiredSlots(user) {
 
   if (expiredConvIds.length === 0) return user;
 
+  const participants = await Conversation.distinct("participants", {
+    _id: { $in: expiredConvIds },
+  });
   await Message.deleteMany({ conversationId: { $in: expiredConvIds } });
   await Conversation.deleteMany({ _id: { $in: expiredConvIds } });
+  await Notification.deleteMany({
+    user: { $in: [user._id, ...participants] },
+    type: "chat",
+    "data.conversationId": { $in: expiredConvIds.map(String) },
+    "data.reminder": true,
+  });
   await pullSlotsFromUser(user._id, expiredConvIds);
   return reloadUser(user);
 }
@@ -264,7 +287,7 @@ export async function claimSlotOnPin(user, conversationId) {
   return { ok: true, slot };
 }
 
-/** Unpin: resume 24h countdown from openedAt */
+/** Unpin: resume the weekly countdown from openedAt */
 export async function releaseSlotOnUnpin(user, conversationId) {
   const slot = findSlot(user, conversationId);
   if (!slot) return;

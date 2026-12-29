@@ -12,10 +12,13 @@ const generateAccessToken = (payload) => {
   });
 };
 
-/* REFRESH TOKEN (long-lived) */
+/* REFRESH TOKEN (long-lived) — sets how long a user stays signed in */
+const SESSION_TTL = "365d";
+const SESSION_TTL_SECONDS = 365 * 24 * 60 * 60;
+
 const generateRefreshToken = (payload) => {
   return jwt.sign(payload, process.env.JWT_REFRESH_SECRET, {
-    expiresIn: "7d",
+    expiresIn: SESSION_TTL,
     algorithm: "HS256",
   });
 };
@@ -32,7 +35,15 @@ const verifyAccessToken = (token) => {
 /* VERIFY REFRESH TOKEN */
 const verifyRefreshToken = (token) => {
   try {
-    return jwt.verify(token, process.env.JWT_REFRESH_SECRET);
+    // Measured from issue time so sessions created with the older 7-day expiry also last a year.
+    const decoded = jwt.verify(token, process.env.JWT_REFRESH_SECRET, {
+      ignoreExpiration: true,
+    });
+    const ageSeconds = Math.floor(Date.now() / 1000) - decoded.iat;
+    if (!Number.isFinite(ageSeconds) || ageSeconds > SESSION_TTL_SECONDS) {
+      throw new Error("Session expired");
+    }
+    return decoded;
   } catch (error) {
     throw new Error("Invalid or expired refresh token");
   }

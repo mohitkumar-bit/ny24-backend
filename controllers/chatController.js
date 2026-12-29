@@ -22,6 +22,7 @@ import ChatReport from "../models/ChatReport.js";
 import { isCloudinaryConfigured, uploadToCloudinary } from "../utils/cloudinary.js";
 import { moderateImage, rejectUnsafeContent } from "../utils/contentModeration.js";
 import { notifyUser, getChatMessagePreview } from "../utils/pushNotifyUser.js";
+import { clearUnreadReminder } from "../utils/unreadChatReminders.js";
 import {
   consumeBillQuota,
   getBillQuotaForUser,
@@ -407,7 +408,7 @@ export const getMessages = async (req, res) => {
       conversationId: targetConversationId,
     }).sort({ createdAt: 1 });
 
-    await Message.updateMany(
+    const readResult = await Message.updateMany(
       {
         conversationId: targetConversationId,
         receiver: userId,
@@ -415,6 +416,9 @@ export const getMessages = async (req, res) => {
       },
       { $set: { isRead: true } }
     );
+    if (readResult.modifiedCount > 0) {
+      await clearUnreadReminder(targetConversationId, userId);
+    }
 
     res.json(messages);
   } catch (error) {
