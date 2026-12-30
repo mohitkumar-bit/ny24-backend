@@ -138,6 +138,7 @@ const getWorkers = async (req, res) => {
       interestedInLongDistance,
       minAge,
       maxAge,
+      verifiedOnly,
     } = req.query;
     
     let query = {
@@ -203,13 +204,21 @@ const getWorkers = async (req, res) => {
       if (minAge) query.age.$gte = Math.max(AGE_MIN, Number(minAge));
       if (maxAge) query.age.$lte = Math.max(AGE_MIN, Number(maxAge));
     }
+
+    // The blue tick is the linked user's verified badge.
+    if (verifiedOnly === "true" || verifiedOnly === true) {
+      const verifiedUsers = await User.find({ isVerified: true, isWorker: true })
+        .select("_id")
+        .lean();
+      query.user = { $ne: userId, $in: verifiedUsers.map((user) => user._id) };
+    }
     
     // Rank on a light projection and load full profiles only for the returned slice.
     const [currentUser, workersRaw] = await Promise.all([
       User.findById(userId).select("location").lean(),
       WorkerProfile.find(query)
-        .select("user title location.coordinates")
-        .populate({ path: "user", select: "name location.coordinates" })
+        .select("user title location.coordinates location.state")
+        .populate({ path: "user", select: "name location.coordinates location.state" })
         .lean(),
     ]);
 
@@ -230,7 +239,13 @@ const getWorkers = async (req, res) => {
         : null;
     const hasBrowseCoords = Number.isFinite(browseLat) && Number.isFinite(browseLng);
 
-    // Worker profiles are never featured — only job posts can be. Sort by distance only.
+    const normalizeState = (value) => String(value || "").trim().toLowerCase();
+    const viewerState = city
+      ? ""
+      : normalizeState(req.query.userState || currentUser?.location?.state);
+
+    // Worker profiles are never featured — only job posts can be. Same-state workers
+    // come first, nearest first; other states follow once that group is exhausted.
     const ranked = workersRaw
       .filter((w) => w.user?._id)
       .map((w) => {
@@ -239,20 +254,25 @@ const getWorkers = async (req, res) => {
           hasBrowseCoords && hasValidCoordinates(coords)
             ? distanceKm(browseLat, browseLng, coords[1], coords[0])
             : null;
+        const state = normalizeState(w.location?.state || w.user?.location?.state);
 
         return {
           id: w._id,
           name: String(w.user.name || w.title || ""),
           distanceKm: km == null ? null : Math.round(km * 10) / 10,
+          sameState: Boolean(viewerState) && state === viewerState,
         };
       });
 
     ranked.sort((a, b) => {
+      if (viewerState && a.sameState !== b.sameState) return a.sameState ? -1 : 1;
       const da = a.distanceKm ?? Number.POSITIVE_INFINITY;
       const db = b.distanceKm ?? Number.POSITIVE_INFINITY;
       if (da !== db) return da - db;
       return a.name.localeCompare(b.name) || String(a.id).localeCompare(String(b.id));
     });
+
+    const sameStateTotal = viewerState ? ranked.filter((w) => w.sameState).length : ranked.length;
 
     const pageParams = getPageParams(req.query);
     const legacyLimit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
@@ -278,9 +298,17 @@ const getWorkers = async (req, res) => {
         ...profileById.get(String(w.id)),
         distanceKm: w.distanceKm,
         isFeatured: false,
+        sameState: viewerState ? w.sameState : true,
       }));
 
-    res.status(200).json(pageParams ? buildPage(workers, ranked.length, pageParams) : workers);
+    if (!pageParams) {
+      return res.status(200).json(workers);
+    }
+
+    res.status(200).json({
+      ...buildPage(workers, ranked.length, pageParams),
+      sameStateTotal,
+    });
   } catch (error) {
     console.error("GET WORKERS ERROR 👉", error);
     res.status(500).json({ message: "Server error" });
