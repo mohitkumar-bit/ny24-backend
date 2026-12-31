@@ -19,7 +19,8 @@ import {
 } from "../utils/chatSlots.js";
 import { assertCanMessage, hasBlockBetween } from "../utils/chatBlock.js";
 import ChatReport from "../models/ChatReport.js";
-import { isCloudinaryConfigured, uploadToCloudinary } from "../utils/cloudinary.js";
+import { extensionForMedia, isS3Configured, uploadMediaToS3 } from "../utils/s3.js";
+import { canonicalMediaUrl } from "../utils/mediaUrls.js";
 import { moderateImage, rejectUnsafeContent } from "../utils/contentModeration.js";
 import { notifyUser, getChatMessagePreview } from "../utils/pushNotifyUser.js";
 import { clearUnreadReminder } from "../utils/unreadChatReminders.js";
@@ -117,7 +118,8 @@ export const sendMessage = async (req, res) => {
     const senderId = req.user.id;
 
     const hasText = Boolean(text?.trim());
-    const hasMedia = Boolean(mediaUrl?.trim());
+    const storedMediaUrl = canonicalMediaUrl(mediaUrl?.trim());
+    const hasMedia = Boolean(storedMediaUrl);
     const sharedLocation = parseSharedLocation(rawLocation);
 
     let messageType = requestedType || (hasMedia ? "image" : "text");
@@ -199,7 +201,7 @@ export const sendMessage = async (req, res) => {
             : text?.trim() || "",
       messageType,
       location: messageType === "location" ? sharedLocation : undefined,
-      mediaUrl: hasMedia && messageType !== "location" ? mediaUrl.trim() : undefined,
+      mediaUrl: hasMedia && messageType !== "location" ? storedMediaUrl : undefined,
       mediaDuration:
         messageType === "audio" && mediaDuration != null
           ? Number(mediaDuration)
@@ -578,10 +580,9 @@ export const reportUser = async (req, res) => {
 
 export const uploadChatMediaHandler = async (req, res) => {
   try {
-    if (!isCloudinaryConfigured()) {
+    if (!isS3Configured()) {
       return res.status(503).json({
-        message:
-          "Media upload is not configured. Add Cloudinary credentials to the server.",
+        message: "Media upload is not configured. Add AWS S3 credentials to the server.",
       });
     }
 
@@ -597,13 +598,10 @@ export const uploadChatMediaHandler = async (req, res) => {
         String(req.file.originalname || "").toLowerCase().endsWith(".pdf"));
 
     let messageType = "image";
-    let resourceType = "image";
     if (isAudio) {
       messageType = "audio";
-      resourceType = "video";
     } else if (isPdf) {
       messageType = "file";
-      resourceType = "raw";
     }
 
     if (messageType === "image") {
@@ -613,12 +611,12 @@ export const uploadChatMediaHandler = async (req, res) => {
       }
     }
 
-    const mediaUrl = await uploadToCloudinary(
-      req.file.buffer,
-      req.user.id,
-      "chat",
-      resourceType
-    );
+    const mediaUrl = await uploadMediaToS3(req.file.buffer, {
+      folder: "chat",
+      userId: req.user.id,
+      contentType: mime || "application/octet-stream",
+      extension: extensionForMedia(mime, req.file.originalname),
+    });
 
     res.status(200).json({ mediaUrl, messageType });
   } catch (error) {

@@ -15,6 +15,8 @@ import adminRoutes from "./routes/adminRoutes.js";
 import callRequestRoutes from "./routes/callRequestRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import locationRoutes from "./routes/locationRoutes.js";
+import mediaRoutes from "./routes/mediaRoutes.js";
+import rewriteMediaUrls from "./middleware/rewriteMediaUrls.js";
 import connectDB from "./utils/db.js";
 import { warmUpModeration } from "./utils/contentModeration.js";
 import { startUnreadChatReminders } from "./utils/unreadChatReminders.js";
@@ -22,6 +24,7 @@ import { startUnreadChatReminders } from "./utils/unreadChatReminders.js";
 // import { seedAdmin } from "./utils/seedAdmin.js";
 
 const app = express();
+app.set("trust proxy", 1);
 
 const limiter = rateLimit({
     windowMs: 15 * 60 * 1000, // 15 minutes
@@ -42,6 +45,7 @@ app.use(
   })
 );
 app.use(express.json());
+app.use(rewriteMediaUrls);
 
 app.get("/health", (req, res) => {
     res.send("OK");
@@ -60,6 +64,7 @@ app.use("/api/admin", adminRoutes);
 app.use("/api/call-request", callRequestRoutes);
 app.use("/api/notifications", notificationRoutes);
 app.use("/api/location", locationRoutes);
+app.use("/api/media", mediaRoutes);
 
 const PORT = process.env.PORT || 4000;
 

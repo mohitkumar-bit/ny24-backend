@@ -4,7 +4,7 @@ import bcrypt from "bcryptjs";
 import User from "../models/authModal.js";
 import { formatVerificationForClient, hasActiveBusinessPlan } from "../utils/verificationHelpers.js";
 import { getQuotaForUser } from "../utils/postQuota.js";
-import { uploadToCloudinary, isCloudinaryConfigured } from "../utils/cloudinary.js";
+import { extensionForMedia, isS3Configured, uploadMediaToS3 } from "../utils/s3.js";
 import { moderateImage, rejectUnsafeContent } from "../utils/contentModeration.js";
 
 const formatUserLocationResponse = (user) => {
@@ -680,9 +680,9 @@ const updateProfile = async (req, res) => {
 
 const uploadProfilePictureHandler = async (req, res) => {
   try {
-    if (!isCloudinaryConfigured()) {
+    if (!isS3Configured()) {
       return res.status(503).json({
-        message: "Image upload is not configured. Add Cloudinary credentials to the server.",
+        message: "Image upload is not configured. Add AWS S3 credentials to the server.",
       });
     }
 
@@ -695,11 +695,12 @@ const uploadProfilePictureHandler = async (req, res) => {
       return rejectUnsafeContent(res, req.user.id, "profile-picture", moderation);
     }
 
-    const profilePicture = await uploadToCloudinary(
-      req.file.buffer,
-      req.user.id,
-      "profiles"
-    );
+    const profilePicture = await uploadMediaToS3(req.file.buffer, {
+      folder: "profiles",
+      userId: req.user.id,
+      contentType: req.file.mimetype || "image/jpeg",
+      extension: extensionForMedia(req.file.mimetype, req.file.originalname),
+    });
 
     const user = await User.findByIdAndUpdate(
       req.user.id,

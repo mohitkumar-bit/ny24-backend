@@ -9,7 +9,8 @@ import {
   collectLocalityTokens,
   orderByProximity,
 } from "../utils/distance.js";
-import { uploadToCloudinary, isCloudinaryConfigured } from "../utils/cloudinary.js";
+import { extensionForMedia, isS3Configured, uploadMediaToS3, uploadVideoToS3, getVideoObjectFromS3 } from "../utils/s3.js";
+import { canonicalMediaUrl } from "../utils/mediaUrls.js";
 import {
   moderateImage,
   moderateVideo,
@@ -25,7 +26,6 @@ import { isVideoPostActive } from "../utils/videoPost.js";
 import { isBannerAdActive } from "../utils/bannerPost.js";
 import { buildInterleavedFeed } from "../utils/feedInterleave.js";
 import { filterPromosForViewer, viewerForSelectedPlace } from "../utils/promoTargeting.js";
-import { uploadVideoToS3, isS3Configured, getVideoObjectFromS3 } from "../utils/s3.js";
 import { assertVideoWithinLimit } from "../utils/videoValidation.js";
 import {
   getQuotaForUser,
@@ -749,9 +749,9 @@ const deleteJob = async (req, res) => {
 
 const uploadJobImageHandler = async (req, res) => {
   try {
-    if (!isCloudinaryConfigured()) {
+    if (!isS3Configured()) {
       return res.status(503).json({
-        message: "Image upload is not configured. Add Cloudinary credentials to the server.",
+        message: "Image upload is not configured. Add AWS S3 credentials to the server.",
       });
     }
 
@@ -764,11 +764,12 @@ const uploadJobImageHandler = async (req, res) => {
       return rejectUnsafeContent(res, req.user.id, "post-image", moderation);
     }
 
-    const imageUrl = await uploadToCloudinary(
-      req.file.buffer,
-      req.user.id,
-      "jobs"
-    );
+    const imageUrl = await uploadMediaToS3(req.file.buffer, {
+      folder: "jobs",
+      userId: req.user.id,
+      contentType: req.file.mimetype || "image/jpeg",
+      extension: extensionForMedia(req.file.mimetype, req.file.originalname),
+    });
 
     res.status(200).json({ success: true, imageUrl });
   } catch (error) {
@@ -863,8 +864,9 @@ const createBannerJob = async (req, res) => {
       return res.status(400).json({ message: parsed.error });
     }
 
-    const bannerUrl =
-      typeof req.body?.bannerUrl === "string" ? req.body.bannerUrl.trim() : "";
+    const bannerUrl = canonicalMediaUrl(
+      typeof req.body?.bannerUrl === "string" ? req.body.bannerUrl.trim() : ""
+    );
     if (!bannerUrl) {
       return res.status(400).json({ message: "Banner image URL is required" });
     }

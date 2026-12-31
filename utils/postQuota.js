@@ -3,6 +3,7 @@ import User from "../models/authModal.js";
 import { isFeaturedActive, isPostLive } from "./featured.js";
 import { getVideoExpiresAt, VIDEO_POST_PRICE_INR } from "./videoPost.js";
 import { getBannerExpiresAt, BANNER_AD_PRICE_INR } from "./bannerPost.js";
+import { canonicalMediaUrl } from "./mediaUrls.js";
 
 export const PLAN_MONTHLY_POST_LIMIT = {
   free: 1,
@@ -198,7 +199,9 @@ export function sanitizeJobFields(body) {
   }
 
   const images = Array.isArray(body?.images)
-    ? body.images.filter((url) => typeof url === "string" && url.trim())
+    ? body.images
+        .filter((url) => typeof url === "string" && url.trim())
+        .map((url) => canonicalMediaUrl(url.trim()))
     : [];
 
   return {

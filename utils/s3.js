@@ -61,6 +61,37 @@ export async function getVideoObjectFromS3(storedUrl, rangeHeader) {
     throw new Error("INVALID_VIDEO_URL");
   }
 
+  return getObjectFromS3(key, rangeHeader);
+}
+
+export function s3UrlForKey(key) {
+  const bucket = process.env.AWS_S3_BUCKET;
+  const region = process.env.AWS_REGION || "ap-south-1";
+  return `https://${bucket}.s3.${region}.amazonaws.com/${key}`;
+}
+
+export async function uploadMediaToS3(buffer, { folder, userId, contentType, extension }) {
+  const bucket = process.env.AWS_S3_BUCKET;
+  if (!bucket) throw new Error("AWS_S3_BUCKET_MISSING");
+
+  const safeExt = String(extension || "bin").replace(/[^a-z0-9]/gi, "").toLowerCase() || "bin";
+  const key = `ny24/${folder}/${userId}/${randomUUID()}.${safeExt}`;
+  const client = getS3Client();
+
+  await client.send(
+    new PutObjectCommand({
+      Bucket: bucket,
+      Key: key,
+      Body: buffer,
+      ContentType: contentType || "application/octet-stream",
+      CacheControl: "public, max-age=31536000, immutable",
+    })
+  );
+
+  return s3UrlForKey(key);
+}
+
+export async function getObjectFromS3(key, rangeHeader) {
   const bucket = process.env.AWS_S3_BUCKET;
   const client = getS3Client();
   const params = {
@@ -73,4 +104,21 @@ export async function getVideoObjectFromS3(storedUrl, rangeHeader) {
   }
 
   return client.send(new GetObjectCommand(params));
+}
+
+export function extensionForMedia(mimetype, originalName = "") {
+  const mime = String(mimetype || "").toLowerCase();
+  const fromName = String(originalName || "").split(".").pop()?.toLowerCase();
+  if (mime === "image/jpeg" || mime === "image/jpg") return "jpg";
+  if (mime === "image/png") return "png";
+  if (mime === "image/webp") return "webp";
+  if (mime === "image/gif") return "gif";
+  if (mime === "image/heic" || mime === "image/heif") return "jpg";
+  if (mime === "audio/mpeg") return "mp3";
+  if (mime === "audio/mp4" || mime === "audio/m4a" || mime === "audio/x-m4a") return "m4a";
+  if (mime === "audio/wav" || mime === "audio/x-wav") return "wav";
+  if (mime === "audio/webm" || mime === "video/webm") return "webm";
+  if (mime === "application/pdf") return "pdf";
+  if (fromName && /^[a-z0-9]{2,5}$/.test(fromName)) return fromName;
+  return "bin";
 }

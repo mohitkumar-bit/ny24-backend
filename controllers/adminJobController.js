@@ -1,5 +1,6 @@
 import User from "../models/authModal.js";
 import JobPost from "../models/JobPost.js";
+import { canonicalMediaUrl } from "../utils/mediaUrls.js";
 
 const listJobs = async (req, res) => {
   try {
@@ -76,7 +77,11 @@ const createJob = async (req, res) => {
       location,
       requirements,
       status,
-      images,
+      images: Array.isArray(images)
+        ? images
+            .filter((url) => typeof url === "string" && url.trim())
+            .map((url) => canonicalMediaUrl(url.trim()))
+        : images,
     });
 
     const populated = await job.populate([
@@ -92,7 +97,17 @@ const createJob = async (req, res) => {
 
 const updateJob = async (req, res) => {
   try {
-    const job = await JobPost.findByIdAndUpdate(req.params.id, req.body, {
+    const updates = { ...req.body };
+    if (Array.isArray(updates.images)) {
+      updates.images = updates.images
+        .filter((url) => typeof url === "string" && url.trim())
+        .map((url) => canonicalMediaUrl(url.trim()));
+    }
+    if (typeof updates.bannerUrl === "string") {
+      updates.bannerUrl = canonicalMediaUrl(updates.bannerUrl.trim());
+    }
+
+    const job = await JobPost.findByIdAndUpdate(req.params.id, updates, {
       returnDocument: 'after',
       runValidators: true,
     })
