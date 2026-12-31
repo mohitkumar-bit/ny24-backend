@@ -131,7 +131,7 @@ function stateDistanceKm(canonical, lat, lng) {
 
 async function loadLightWorkers(filter) {
   const workers = await WorkerProfile.find(filter)
-    .select("user title location.coordinates location.state")
+    .select("user title location.coordinates location.state location.city")
     .lean();
   const needsUser = workers.filter(
     (worker) =>
@@ -141,7 +141,7 @@ async function loadLightWorkers(filter) {
   if (needsUser.length === 0) return workers;
 
   const users = await User.find({ _id: { $in: needsUser.map((worker) => worker.user) } })
-    .select("name location.coordinates location.state")
+    .select("name location.coordinates location.state location.city")
     .lean();
   const userById = new Map(users.map((user) => [String(user._id), user]));
   return workers.map((worker) => ({
@@ -154,8 +154,15 @@ function workerState(worker) {
   return canonicalState(worker.location?.state || worker.userDoc?.location?.state);
 }
 
-function withDistance(workers, lat, lng) {
+function cityKey(value) {
+  return String(value || "")
+    .trim()
+    .toLowerCase();
+}
+
+function withDistance(workers, lat, lng, viewerCity = "") {
   const hasOrigin = Number.isFinite(lat) && Number.isFinite(lng);
+  const city = cityKey(viewerCity);
   return workers
     .filter((worker) => worker.user)
     .map((worker) => {
@@ -167,9 +174,16 @@ function withDistance(workers, lat, lng) {
         hasOrigin && hasValidCoordinates(coords)
           ? Math.round(distanceKm(lat, lng, coords[1], coords[0]) * 10) / 10
           : null;
-      return { id: worker._id, distanceKm: km, sameState: true };
+      const workerCity = cityKey(worker.location?.city || worker.userDoc?.location?.city);
+      return {
+        id: worker._id,
+        distanceKm: km,
+        sameState: true,
+        sameCity: Boolean(city) && workerCity === city,
+      };
     })
     .sort((a, b) => {
+      if (city && a.sameCity !== b.sameCity) return a.sameCity ? -1 : 1;
       const da = a.distanceKm ?? Number.POSITIVE_INFINITY;
       const db = b.distanceKm ?? Number.POSITIVE_INFINITY;
       if (da !== db) return da - db;
@@ -177,7 +191,7 @@ function withDistance(workers, lat, lng) {
     });
 }
 
-async function sameStateWorkers(query, viewerState, lat, lng) {
+async function sameStateWorkers(query, viewerState, lat, lng, viewerCity) {
   const [matched, unknown] = await Promise.all([
     loadLightWorkers(withQuery(query, { $or: stateMatchers(viewerState) })),
     loadLightWorkers(withQuery(query, EMPTY_STATE)),
@@ -192,7 +206,7 @@ async function sameStateWorkers(query, viewerState, lat, lng) {
     workers.push(worker);
   }
 
-  return withDistance(workers, lat, lng);
+  return withDistance(workers, lat, lng, viewerCity);
 }
 
 async function otherStateBuckets(query, viewerState, lat, lng) {
@@ -257,13 +271,14 @@ async function workersInOtherState(query, state, seed) {
 export async function browseWorkersByState({
   query,
   viewerState,
+  viewerCity,
   lat,
   lng,
   seed,
   skip,
   limit,
 }) {
-  const sameState = await sameStateWorkers(query, viewerState, lat, lng);
+  const sameState = await sameStateWorkers(query, viewerState, lat, lng, viewerCity);
   const buckets = await otherStateBuckets(query, viewerState, lat, lng);
   const otherTotal = buckets.reduce((sum, bucket) => sum + bucket.count, 0);
   const total = sameState.length + otherTotal;

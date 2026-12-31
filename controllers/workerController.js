@@ -210,7 +210,10 @@ const getWorkers = async (req, res) => {
       query.user = { $ne: userId, $in: verifiedUsers.map((user) => user._id) };
     }
     
-    const currentUser = await User.findById(userId).select("location").lean();
+    const [currentUser, databaseTotal] = await Promise.all([
+      User.findById(userId).select("location").lean(),
+      WorkerProfile.countDocuments(),
+    ]);
     const userCoords = currentUser?.location?.coordinates;
     const hasUserCoords = hasValidCoordinates(userCoords);
 
@@ -242,6 +245,7 @@ const getWorkers = async (req, res) => {
       ? await browseWorkersByState({
           query,
           viewerState,
+          viewerCity: req.query.userCity || currentUser?.location?.city || "",
           lat: browseLat,
           lng: browseLng,
           seed: String(userId),
@@ -284,6 +288,7 @@ const getWorkers = async (req, res) => {
     res.status(200).json({
       ...buildPage(workers, browsed.total, pageParams),
       sameStateTotal: browsed.sameStateTotal,
+      databaseTotal,
     });
   } catch (error) {
     console.error("GET WORKERS ERROR 👉", error);
