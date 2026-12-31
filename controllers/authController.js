@@ -39,7 +39,7 @@ const SESSION_REVOKED = {
 const DUMMY_OTP = String(process.env.DUMMY_OTP || "123456");
 const ALLOW_DUMMY_OTP = String(process.env.ALLOW_DUMMY_OTP || "").toLowerCase() === "true";
 /** Login-only OTP bypass for this test number (no SMS). */
-const OTP_BYPASS_LOGIN_PHONE = "1234567890";
+const OTP_BYPASS_LOGIN_PHONE = "1234123400";
 const OTP_TTL_MS = 5 * 60 * 1000;
 /** phone -> { otp, expiresAt, purpose, name?, email? } */
 const otpStore = new Map();
