@@ -2,12 +2,9 @@ import mongoose from "mongoose";
 import WorkerProfile from "../models/WorkerProfile.js";
 import User from "../models/authModal.js";
 import Category from "../models/Category.js";
-import {
-  distanceKm,
-  hasValidCoordinates,
-  resolveWorkerCoordinates,
-} from "../utils/distance.js";
+import { hasValidCoordinates } from "../utils/distance.js";
 import { buildPage, getPageParams } from "../utils/pagination.js";
+import { canonicalState, browseWorkersByDistance, browseWorkersByState } from "../utils/workerBrowse.js";
 
 const escapeRegex = (value = "") =>
   String(value).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -213,15 +210,7 @@ const getWorkers = async (req, res) => {
       query.user = { $ne: userId, $in: verifiedUsers.map((user) => user._id) };
     }
     
-    // Rank on a light projection and load full profiles only for the returned slice.
-    const [currentUser, workersRaw] = await Promise.all([
-      User.findById(userId).select("location").lean(),
-      WorkerProfile.find(query)
-        .select("user title location.coordinates location.state")
-        .populate({ path: "user", select: "name location.coordinates location.state" })
-        .lean(),
-    ]);
-
+    const currentUser = await User.findById(userId).select("location").lean();
     const userCoords = currentUser?.location?.coordinates;
     const hasUserCoords = hasValidCoordinates(userCoords);
 
@@ -237,51 +226,38 @@ const getWorkers = async (req, res) => {
       : hasUserCoords
         ? userCoords[0]
         : null;
-    const hasBrowseCoords = Number.isFinite(browseLat) && Number.isFinite(browseLng);
 
-    const normalizeState = (value) => String(value || "").trim().toLowerCase();
     const viewerState = city
       ? ""
-      : normalizeState(req.query.userState || currentUser?.location?.state);
-
-    // Worker profiles are never featured — only job posts can be. Same-state workers
-    // come first, nearest first; other states follow once that group is exhausted.
-    const ranked = workersRaw
-      .filter((w) => w.user?._id)
-      .map((w) => {
-        const coords = resolveWorkerCoordinates(w);
-        const km =
-          hasBrowseCoords && hasValidCoordinates(coords)
-            ? distanceKm(browseLat, browseLng, coords[1], coords[0])
-            : null;
-        const state = normalizeState(w.location?.state || w.user?.location?.state);
-
-        return {
-          id: w._id,
-          name: String(w.user.name || w.title || ""),
-          distanceKm: km == null ? null : Math.round(km * 10) / 10,
-          sameState: Boolean(viewerState) && state === viewerState,
-        };
-      });
-
-    ranked.sort((a, b) => {
-      if (viewerState && a.sameState !== b.sameState) return a.sameState ? -1 : 1;
-      const da = a.distanceKm ?? Number.POSITIVE_INFINITY;
-      const db = b.distanceKm ?? Number.POSITIVE_INFINITY;
-      if (da !== db) return da - db;
-      return a.name.localeCompare(b.name) || String(a.id).localeCompare(String(b.id));
-    });
-
-    const sameStateTotal = viewerState ? ranked.filter((w) => w.sameState).length : ranked.length;
+      : canonicalState(req.query.userState || currentUser?.location?.state);
 
     const pageParams = getPageParams(req.query);
     const legacyLimit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 200);
-    const slice = pageParams
-      ? ranked.slice(pageParams.skip, pageParams.skip + pageParams.limit)
-      : ranked.slice(0, legacyLimit);
+    const skip = pageParams ? pageParams.skip : 0;
+    const limit = pageParams ? pageParams.limit : legacyLimit;
 
-    const profiles = slice.length
-      ? await WorkerProfile.find({ _id: { $in: slice.map((w) => w.id) } })
+    // Same-state workers stay nearest first. Later pages move to the closest other
+    // state, in a stable random order, without ranking every worker in the country.
+    const browsed = viewerState
+      ? await browseWorkersByState({
+          query,
+          viewerState,
+          lat: browseLat,
+          lng: browseLng,
+          seed: String(userId),
+          skip,
+          limit,
+        })
+      : await browseWorkersByDistance({
+          query,
+          lat: browseLat,
+          lng: browseLng,
+          skip,
+          limit,
+        });
+
+    const profiles = browsed.slice.length
+      ? await WorkerProfile.find({ _id: { $in: browsed.slice.map((w) => w.id) } })
           .select("-__v")
           .populate({
             path: "user",
@@ -292,7 +268,7 @@ const getWorkers = async (req, res) => {
       : [];
     const profileById = new Map(profiles.map((p) => [String(p._id), p]));
 
-    const workers = slice
+    const workers = browsed.slice
       .filter((w) => profileById.has(String(w.id)))
       .map((w) => ({
         ...profileById.get(String(w.id)),
@@ -306,8 +282,8 @@ const getWorkers = async (req, res) => {
     }
 
     res.status(200).json({
-      ...buildPage(workers, ranked.length, pageParams),
-      sameStateTotal,
+      ...buildPage(workers, browsed.total, pageParams),
+      sameStateTotal: browsed.sameStateTotal,
     });
   } catch (error) {
     console.error("GET WORKERS ERROR 👉", error);
